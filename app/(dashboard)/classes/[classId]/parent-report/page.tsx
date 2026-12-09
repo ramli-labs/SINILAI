@@ -2,6 +2,7 @@ import { createClient } from "@/lib/supabase/server";
 import { fetchAllRows } from "@/lib/fetchAll";
 import { createClient as createServiceClient } from "@supabase/supabase-js";
 import ReportPdfButtons from "@/components/ReportPdfButtons";
+import ReportExamPicker from "@/components/ReportExamPicker";
 import StudentReportCard from "@/components/StudentReportCard";
 import { subjectDisplayName, type PdfStudent, type PdfGroup } from "@/lib/reportTypes";
 
@@ -217,10 +218,13 @@ function toPdfSubject(name: string, items: ReportItem[]) {
 
 export default async function ParentReportPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ classId: string }>;
+  searchParams: Promise<{ exam?: string | string[] }>;
 }) {
   const { classId } = await params;
+  const { exam: examParam } = await searchParams;
   const supabase = await createClient();
 
   const { data: classData } = await supabase
@@ -241,12 +245,26 @@ export default async function ParentReportPage({
     .eq("class_id", classId)
     .order("roll_number");
 
-  const { data: exams } = await svc
+  const { data: allExams } = await svc
     .from("exams")
-    .select("id, title, subject_id, subjects(name)")
+    .select("id, title, exam_date, subject_id, subjects(name)")
     .eq("class_id", classId);
 
-  const examIds = (exams ?? []).map((e) => e.id);
+  // Hanya ujian yang dicentang yang masuk laporan
+  const wanted = new Set([examParam ?? []].flat());
+  const exams = (allExams ?? []).filter((e) => wanted.has(e.id));
+  const examIds = exams.map((e) => e.id);
+
+  // Daftar pilihan: tanggal terbaru di atas (urutan mapel di laporan tidak diubah)
+  const pickerExams = [...(allExams ?? [])].sort(
+    (a, b) => (b.exam_date ?? "").localeCompare(a.exam_date ?? "") || a.title.localeCompare(b.title)
+  );
+
+  // Centang awal: pilihan sekarang, atau ujian di bulan terbaru
+  const latestMonth = pickerExams[0]?.exam_date?.slice(0, 7);
+  const initialPicked = examIds.length
+    ? examIds
+    : (allExams ?? []).filter((e) => latestMonth && e.exam_date?.startsWith(latestMonth)).map((e) => e.id);
 
   const { data: submissions } = await svc
     .from("submissions")
@@ -343,28 +361,49 @@ export default async function ParentReportPage({
         <h1 className="text-lg font-semibold">
           Laporan Orang Tua — {classData.name}
         </h1>
-        <div className="flex gap-2">
-          <ReportPdfButtons
-            students={pdfStudents}
-            fileBase={classData.name.replace(/\s+/g, "_")}
-          />
-        </div>
+        {exams.length > 0 && (
+          <div className="flex gap-2">
+            <ReportPdfButtons
+              students={pdfStudents}
+              fileBase={classData.name.replace(/\s+/g, "_")}
+            />
+          </div>
+        )}
       </div>
+
+      <ReportExamPicker
+        key={examIds.join()}
+        exams={pickerExams.map((e: any) => ({
+          id: e.id,
+          title: e.title,
+          subject: subjectDisplayName(e.subjects?.name ?? "Other"),
+          date: e.exam_date,
+        }))}
+        initial={initialPicked}
+      />
 
       {/* Footer cetak browser (Ctrl+P): "Nama | Kelas" per siswa lewat named page.
           Untuk nomor halaman per siswa, pakai tombol Cetak (PDF). */}
-      <style>{pdfStudents
-        .map(
-          (s, i) =>
-            `@page slr-${i} { @bottom-center { content: ${JSON.stringify(`${s.name} | ${s.className}`)}; font-family: Inter, sans-serif; font-size: 9pt; color: #666; } }`
-        )
-        .join("\n")}</style>
+      <style
+        dangerouslySetInnerHTML={{
+          // innerHTML agar tanda kutip tidak di-escape server (penyebab error hydration);
+          // "<" di-escape ala CSS supaya nama siswa tidak bisa menutup tag <style>.
+          __html: pdfStudents
+            .map(
+              (s, i) =>
+                `@page slr-${i} { @bottom-center { content: ${JSON.stringify(`${s.name} | ${s.className}`).replace(/</g, "\\3C ")}; font-family: Inter, sans-serif; font-size: 9pt; color: #666; } }`
+            )
+            .join("\n"),
+        }}
+      />
 
-      <div className="slr-list">
-        {pdfStudents.map((s, si) => (
-          <StudentReportCard key={s.id} s={s} index={si} />
-        ))}
-      </div>
+      {exams.length > 0 && (
+        <div className="slr-list">
+          {pdfStudents.map((s, si) => (
+            <StudentReportCard key={s.id} s={s} index={si} />
+          ))}
+        </div>
+      )}
     </div>
   );
 }
